@@ -77,12 +77,15 @@ Core rules:
   cert failure; regenerating a working identity only churns (was a real bug that
   kept edges cycling for ~45 min).
 
-PAYG activation is serialized with `_ACTIVATION_LOCK` to prevent vManage license
-allocator contention (concurrent license generation caused 88% certinstallfailed
-rates). Initial config, root cert copy/install, and waits can still run in
-parallel. The root CA chain is installed once per edge per run — chassis
-regenerations skip the SCP + install because the root chain persists across
-chassis.
+PAYG activation runs concurrently by default (`edge_serialize_activation:
+false`). An early measurement blamed concurrent license generation for a 88%
+certinstallfailed rate and attributed it to vManage license allocator
+contention, so activation was gated behind `_ACTIVATION_LOCK` as a serialized
+fallback (still available via `edge_serialize_activation: true`). See below —
+that measurement was likely confounded by resource-starved edge VMs rather
+than genuine contention. The root CA chain is installed once per edge per
+run — chassis regenerations skip the SCP + install because the root chain
+persists across chassis.
 
 Before treating a `certinstallfailed` streak as a serialization/collision
 problem, rule out edge-VM resource starvation first: a lab with CPU-starved

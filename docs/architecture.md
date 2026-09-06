@@ -65,8 +65,9 @@ vManage for controller status, waits, rechecks, and can reboot out-of-sync
 controllers before edges start. This matters because edge onboarding can appear
 successful while later BFD fails if vBond or vSmart is rebooting or out of sync.
 
-Edges are handled as a parallel worker phase, but some edge certificate steps are
-serialized internally. See the edge section below.
+Edges are handled as a parallel worker phase, including activation. See the
+edge section below for the concurrency history and the opt-in serialization
+fallback.
 
 In the surrounding Ansible workflow, Day 1 starts `sdwan-automation deploy`.
 That command still uses the tool's built-in retry budget. If one edge remains
@@ -163,25 +164,30 @@ That means the edge has control connections to both vBond and vSmart. vBond alon
 is not enough because an edge can reach vBond before the signed device
 certificate is fully installed.
 
-## Why Edge Activation Is Serialized
+## Edge Activation Concurrency
 
-The edge workers are parallel, but the `vedge_cloud activate` command is guarded
-by `_ACTIVATION_LOCK`.
-
-Only one edge activates at a time, then the worker holds the lock for
-`edge_activation_gap_seconds`. This gives vManage time to process one CSR before
-the next edge submits another.
-
-This was added because concurrent PAYG-generated chassis activation can produce
-race-like failures such as:
+Edge workers activate concurrently by default (`edge_serialize_activation:
+false`). Early in development, concurrent PAYG-generated chassis activation
+produced race-like failures such as:
 
 ```text
 SYSTEM_LICENSE_MISMATCH: BYOL instance is being associated to PAYG license
 vedgeCertificateState: certinstallfailed
 ```
 
-Initial config, root certificate copy, root certificate install, and fabric
-waiting still run in parallel. Only activation is serialized.
+At the time, this looked like two CSRs genuinely racing each other, so
+activation was serialized behind a lock (`_ACTIVATION_LOCK`) to give vManage
+time to process one CSR before the next edge submitted another. Later
+measurement pointed at a different cause: a CPU/memory-starved lab produced
+slow edge boot and CSR lag that reproduced the same failures regardless of
+serialization, and the failures cleared up once the edges got more vCPU/RAM.
+So the "collision" was plausibly starved edges responding too slowly for
+vManage's signing window, not two CSRs racing.
+
+With adequate resources, concurrent activation has been reliable — no
+failures observed since. The serialization lock is still available (set
+`edge_serialize_activation: true`) as a fallback if failures reappear, but
+that should come after ruling out slow edge boot, not instead of it.
 
 ## Edge Retry Logic
 
