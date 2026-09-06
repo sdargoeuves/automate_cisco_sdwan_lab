@@ -5,7 +5,8 @@ for maintainers and debuggers. The README remains the user guide for installing
 and running the CLI.
 
 For a compact handoff aimed at future LLM/debugging sessions, see
-`docs/llm-context.md`.
+`docs/llm-context.md`. For what the lab topology itself looks like (site
+roles, which protocol runs on which link), see `docs/lab-topology.md`.
 
 ## Mental Model
 

@@ -25,7 +25,9 @@ project, that work is handled by netlab — though you can also specify it direc
 
 An example netlab topology is
 provided in [`topology.example.yml`](topology.example.yml) — copy and adapt it as your
-starting point, then start the lab with `netlab up`.
+starting point, then start the lab with `netlab up`. See
+[`docs/lab-topology.md`](docs/lab-topology.md) for what it builds and which
+protocol runs on which link.
 
 > **Prerequisites:** you will need [netlab](https://netlab.tools) and
 > [containerlab](https://containerlab.dev) installed, plus the vrnetlab images for
@@ -231,6 +233,8 @@ Edge options:
 - `--config-file <file>` — push an additional config file
 - `--extra-routing` — push OSPF and BGP routing config. LAN interfaces are placed in
   **OSPF area 0.0.0.0** — LAN-side neighbors must also be configured for area 0.0.0.0.
+  See [`docs/lab-topology.md`](docs/lab-topology.md) for why this is OSPF on the LAN
+  side and eBGP on the WAN side.
 
 Edge targets must match the keys under `devices.edges`. Using `edges all` selects every
 edge in the variables file. `edges failed --cert` selects configured edges that
