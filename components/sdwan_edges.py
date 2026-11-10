@@ -242,6 +242,113 @@ def push_wan_edge_list(manager_config) -> bool:
     )
 
 
+# DELETE /system/device/<uuid> refuses with "controllers are out of sync" until the
+# serial-list push that follows an invalidation has fully landed; the push task
+# reporting done is not always enough, so the delete is retried briefly.
+_STALE_CHASSIS_DELETE_ATTEMPTS = 6
+_STALE_CHASSIS_DELETE_WAIT_SECONDS = 10
+
+
+def _chassis_holding_system_ip(manager_config, system_ip: str) -> list[dict]:
+    """vManage chassis records bound to ``system_ip`` that are NOT certinstalled.
+
+    A chassis gets bound to the edge's system IP once the edge has activated it
+    and connected, and the binding outlives the chassis' usefulness: a chassis
+    left in ``certinstalled``-never-reached states (``certinstallfailed``,
+    ``csrgenerated``, a stalled ``tokengenerated``) still owns the IP.
+    ``certinstalled`` chassis are deliberately excluded — a working identity is
+    never torn down here.
+    """
+    response = sdk_call_json(manager_config, "GET", "/dataservice/system/device/vedges")
+    rows = (response or {}).get("data", []) if isinstance(response, dict) else []
+    stale = []
+    for row in rows:
+        bound_ip = row.get("configuredSystemIP") or row.get("system-ip")
+        if bound_ip != system_ip:
+            continue
+        if row.get("vedgeCertificateState") == "certinstalled":
+            continue
+        stale.append(row)
+    return stale
+
+
+def _release_stale_chassis(manager_config, system_ip: str) -> None:
+    """Free ``system_ip`` from failed chassis before a fresh one is activated.
+
+    On vManage 20.18 a new chassis presenting a system IP still held by an old
+    chassis record trips a database trigger ("Duplicate System IP found ...
+    Conflicts with device ..."). The exception is not handled: it takes out the
+    vManage worker that processes vdaemon device events, after which NO edge
+    UP event is processed (log: "Device node not available for device <ip>") and
+    every later chassis sits at ``tokengenerated`` until the application server
+    is restarted. So one ``certinstallfailed`` used to sink the whole retry loop.
+
+    Sequence (the same one that recovered a live lab by hand): mark the stale
+    chassis invalid, push the list to the controllers, then delete the records.
+    A no-op (one GET) when nothing holds the IP, e.g. on a first activation.
+    Never fatal: on any failure we log and fall through to the old behaviour.
+    """
+    try:
+        stale = _chassis_holding_system_ip(manager_config, system_ip)
+    except Exception as exc:  # never fatal: see docstring
+        out.warning(f"Could not list chassis holding {system_ip}: {exc}")
+        return
+    if not stale:
+        return
+
+    chassis_ids = [row.get("uuid") or row.get("chasisNumber") for row in stale]
+    out.step(
+        f"Releasing system IP {system_ip} from stale chassis before activation: "
+        + ", ".join(
+            f"{cid} ({row.get('vedgeCertificateState')})"
+            for cid, row in zip(chassis_ids, stale, strict=True)
+        )
+    )
+    increment_run_stat("edge_stale_chassis_released", len(stale))
+
+    try:
+        sdk_call_json(
+            manager_config,
+            "POST",
+            "/dataservice/certificate/save/vedge/list",
+            data=[
+                {
+                    "chasisNumber": row.get("chasisNumber") or cid,
+                    "serialNumber": row.get("serialNumber"),
+                    "validity": "invalid",
+                }
+                for cid, row in zip(chassis_ids, stale, strict=True)
+            ],
+        )
+    except Exception as exc:  # never fatal: see docstring
+        out.warning(f"Could not invalidate stale chassis for {system_ip}: {exc}")
+        return
+
+    if not push_wan_edge_list(manager_config):
+        out.warning(
+            "Serial-list push after invalidation not confirmed; deletes may be refused."
+        )
+
+    for cid in chassis_ids:
+        for attempt in range(1, _STALE_CHASSIS_DELETE_ATTEMPTS + 1):
+            try:
+                sdk_call_json(
+                    manager_config, "DELETE", f"/dataservice/system/device/{cid}"
+                )
+            except Exception as exc:  # never fatal: see docstring
+                if attempt == _STALE_CHASSIS_DELETE_ATTEMPTS:
+                    out.warning(
+                        f"Could not delete stale chassis {cid} after {attempt} attempts: {exc}. "
+                        "The next chassis may hit 'Duplicate System IP' on vManage 20.18."
+                    )
+                    break
+                out.log_only(f"Delete of {cid} refused (attempt {attempt}): {exc}")
+                time.sleep(_STALE_CHASSIS_DELETE_WAIT_SECONDS)
+            else:
+                out.detail(f"Deleted stale chassis {cid}")
+                break
+
+
 def _clear_logs(net_connect) -> None:
     # Clear logs once
     out.step("Clearing device logging buffer...")
@@ -1074,6 +1181,10 @@ def _run_edge_automation_body(
                         f"({settings.waits.before_first_activation}s)...",
                         settings.waits.before_first_activation,
                     )
+            # A previous chassis of this edge that never got its cert still owns
+            # the system IP; on 20.18 activating a new one over it breaks
+            # vManage's device-event processing for the rest of the run.
+            _release_stale_chassis(settings.manager, config.system_ip)
             licenses = generate_payg_licenses(settings.manager, 1)
             if not licenses:
                 net_connect.disconnect()
