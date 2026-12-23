@@ -1,4 +1,4 @@
-netmiko>=4.6.0
+netmiko>=4.7
 requests>=2.32.5
-cisco-sdwan>=1.0.0
+cisco-sdwan>=1.28
 PyYAML>=6.0
