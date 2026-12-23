@@ -121,7 +121,7 @@ uv pip install git+https://github.com/sdargoeuves/automate_cisco_sdwan_lab.git
 Pin to a specific release tag:
 
 ```bash
-pip install git+https://github.com/sdargoeuves/automate_cisco_sdwan_lab.git@v1.0.1
+pip install git+https://github.com/sdargoeuves/automate_cisco_sdwan_lab.git@v2.5.0
 ```
 
 ## Configuration
@@ -157,6 +157,37 @@ for netlab-derived topology data.
 
 For details on topology mapping, edge site ID assignment, and interface
 classification, see [`docs/topology-generation.md`](docs/topology-generation.md).
+
+### Manager API timeout
+
+Manager REST calls use a 90-second read timeout (the SDK default is 20 seconds,
+which the first settings call on a freshly configured Manager can exceed). GET
+and PUT calls that time out are retried; POST and DELETE calls are not. Tune
+this in the `timing` section of `base.yml`:
+
+```yaml
+timing:
+  manager_api_read_timeout_seconds: 90
+  manager_api_timeout_retry_attempts: 3
+  manager_api_timeout_retry_wait_seconds: 15
+```
+
+These keys are optional: an existing `base.yml` without them uses the defaults
+above.
+
+## SD-WAN 20.18 Support
+
+Tested with SD-WAN 20.18.5. The automation handles two 20.18 behaviours on its
+own:
+
+- **WAN Edge Cloud certificate authority.** On 20.18.5 this Manager setting
+  defaults to Cisco PKI, and edges end up in `certinstallfailed`. During Manager
+  setup, the automation sets it to vManage when it is not already.
+- **Stale chassis holding an edge's system IP.** On 20.18, activating a new
+  chassis while a failed one still holds the same system IP raises "Duplicate
+  System IP" on the Manager, and later edges stop onboarding. Before activating
+  a chassis, the automation invalidates and deletes any non-`certinstalled`
+  chassis bound to that system IP.
 
 ## Usage
 

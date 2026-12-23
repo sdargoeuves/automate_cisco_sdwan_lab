@@ -38,7 +38,9 @@ def client(monkeypatch):
 
 def test_put_retried_after_timeout(client):
     fake = client(failures=2)
-    assert sdk_call_json(None, "PUT", "/dataservice/settings/x", data={}) == {"ok": True}
+    assert sdk_call_json(None, "PUT", "/dataservice/settings/x", data={}) == {
+        "ok": True
+    }
     assert fake.calls == 3
 
 

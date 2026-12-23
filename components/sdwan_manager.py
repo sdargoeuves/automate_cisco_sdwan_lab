@@ -79,7 +79,9 @@ def run_manager_automation(
 _VEDGE_CLOUD_ENDPOINT = "/dataservice/settings/configuration/vedgecloud"
 
 
-def _ensure_vedge_cloud_ca_is_vmanage(config: settings.ManagerConfig, out: Output) -> None:
+def _ensure_vedge_cloud_ca_is_vmanage(
+    config: settings.ManagerConfig, out: Output
+) -> None:
     """Make vManage sign PAYG/cloud edge CSRs itself (WAN Edge Cloud Certificate Authorization).
 
     On 20.18.5 this setting came up as ``cisco`` (Cisco PKI), which needs Smart
