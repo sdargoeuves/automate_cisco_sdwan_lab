@@ -164,3 +164,107 @@ def test_cert_error_propagates_without_transient_retry(monkeypatch):
 
     assert calls == [1]
     assert sdwan_edges._drain_fatal_edges() == {}
+
+
+# ── Stale chassis release (vManage 20.18 duplicate system-IP guard) ──────────
+
+_VEDGES = {
+    "data": [
+        # failed chassis still bound to the edge's IP -> must be released
+        {
+            "uuid": "C8K-OLD",
+            "chasisNumber": "C8K-OLD",
+            "serialNumber": "tok1",
+            "configuredSystemIP": "10.0.0.1",
+            "vedgeCertificateState": "certinstallfailed",
+        },
+        # working identity on the same IP -> never touched
+        {
+            "uuid": "C8K-GOOD",
+            "chasisNumber": "C8K-GOOD",
+            "serialNumber": "tok2",
+            "system-ip": "10.0.0.1",
+            "vedgeCertificateState": "certinstalled",
+        },
+        # other edge -> ignored
+        {
+            "uuid": "C8K-OTHER",
+            "chasisNumber": "C8K-OTHER",
+            "serialNumber": "tok3",
+            "configuredSystemIP": "10.0.0.2",
+            "vedgeCertificateState": "certinstallfailed",
+        },
+        # orphan token never bound to an IP -> ignored
+        {
+            "uuid": "C8K-ORPHAN",
+            "chasisNumber": "C8K-ORPHAN",
+            "serialNumber": "tok4",
+            "vedgeCertificateState": "tokengenerated",
+        },
+    ]
+}
+
+
+def _stub_release(monkeypatch, delete_failures=0):
+    calls = []
+    remaining = {"n": delete_failures}
+
+    def fake_call(_cfg, method, endpoint, data=None, params=None):
+        calls.append((method, endpoint, data))
+        if method == "GET":
+            return _VEDGES
+        if method == "DELETE" and remaining["n"] > 0:
+            remaining["n"] -= 1
+            raise sdwan_edges.SdkCallError("1 controllers are out of sync")
+        return {"id": "task"}
+
+    monkeypatch.setattr(sdwan_edges, "sdk_call_json", fake_call)
+    monkeypatch.setattr(sdwan_edges, "push_wan_edge_list", lambda _cfg: True)
+    monkeypatch.setattr(sdwan_edges.time, "sleep", lambda _s: None)
+    return calls
+
+
+def test_chassis_holding_system_ip_skips_certinstalled_other_ips_and_orphans(
+    monkeypatch,
+):
+    _stub_release(monkeypatch)
+    stale = sdwan_edges._chassis_holding_system_ip(object(), "10.0.0.1")
+    assert [row["uuid"] for row in stale] == ["C8K-OLD"]
+
+
+def test_release_stale_chassis_invalidates_pushes_then_deletes(monkeypatch):
+    calls = _stub_release(monkeypatch)
+    sdwan_edges._release_stale_chassis(object(), "10.0.0.1")
+
+    methods = [(m, e) for m, e, _ in calls]
+    assert methods == [
+        ("GET", "/dataservice/system/device/vedges"),
+        ("POST", "/dataservice/certificate/save/vedge/list"),
+        ("DELETE", "/dataservice/system/device/C8K-OLD"),
+    ]
+    assert calls[1][2] == [
+        {"chasisNumber": "C8K-OLD", "serialNumber": "tok1", "validity": "invalid"}
+    ]
+
+
+def test_release_stale_chassis_retries_delete_while_controllers_out_of_sync(
+    monkeypatch,
+):
+    calls = _stub_release(monkeypatch, delete_failures=2)
+    sdwan_edges._release_stale_chassis(object(), "10.0.0.1")
+    deletes = [c for c in calls if c[0] == "DELETE"]
+    assert len(deletes) == 3
+
+
+def test_release_stale_chassis_is_noop_when_ip_is_free(monkeypatch):
+    calls = _stub_release(monkeypatch)
+    sdwan_edges._release_stale_chassis(object(), "10.0.0.9")
+    assert [c[0] for c in calls] == ["GET"]
+
+
+def test_release_stale_chassis_never_raises(monkeypatch):
+    def boom(*_a, **_k):
+        raise RuntimeError("vManage down")
+
+    monkeypatch.setattr(sdwan_edges, "sdk_call_json", boom)
+    sdwan_edges._release_stale_chassis(object(), "10.0.0.1")  # must not raise

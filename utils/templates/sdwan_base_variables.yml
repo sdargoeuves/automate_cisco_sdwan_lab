@@ -45,6 +45,11 @@ timing:
   wait_before_automating_validator_seconds: 60
   wait_before_automating_controller_seconds: 120
   manager_api_ready_timeout_seconds: 900    # how long to wait for the manager API after first boot
+  # Per-request read timeout for Manager REST calls. The SDK default (20s) was too
+  # tight: the first settings PUT (organization) takes 16-22s on a fresh Manager.
+  manager_api_read_timeout_seconds: 90
+  manager_api_timeout_retry_attempts: 3     # GET/PUT only, on read/connect timeouts
+  manager_api_timeout_retry_wait_seconds: 15
 
   # Out-of-sync controller reboot — when vBond/vSmart come up out-of-sync we reboot them.
   # The reboot must finish (and the controller re-sync) before edges are configured;

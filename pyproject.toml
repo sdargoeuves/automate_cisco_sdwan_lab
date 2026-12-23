@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sdwan-automation"
-version = "2.4.0"
+version = "2.5.0"
 description = "Cisco SD-WAN Certificate Automation"
 requires-python = ">=3.11"
 dependencies = [
-    "netmiko>=4.6.0",
+    "netmiko>=4.7",
     "requests>=2.32.5",
-    "cisco-sdwan>=1.0.0",
+    "cisco-sdwan>=1.28",
     "PyYAML>=6.0",
 ]
 

@@ -76,6 +76,49 @@ def run_manager_automation(
         out.success("Disconnected from Manager")
 
 
+_VEDGE_CLOUD_ENDPOINT = "/dataservice/settings/configuration/vedgecloud"
+
+
+def _ensure_vedge_cloud_ca_is_vmanage(
+    config: settings.ManagerConfig, out: Output
+) -> None:
+    """Make vManage sign PAYG/cloud edge CSRs itself (WAN Edge Cloud Certificate Authorization).
+
+    On 20.18.5 this setting came up as ``cisco`` (Cisco PKI), which needs Smart
+    Account/PnP credentials and leaves every edge in ``certinstallfailed``. The
+    value is read first and only changed when it isn't ``vmanage`` already. Any
+    failure is logged as a warning but is not fatal, so releases with a
+    different default or a different request body are not blocked.
+    Only ``certificateauthority`` is sent: 20.18 rejects ``validityPeriod``
+    with MAINT0002.
+    """
+    try:
+        current = sdk_call_json(config, "GET", _VEDGE_CLOUD_ENDPOINT) or {}
+        rows = current.get("data") if isinstance(current, dict) else None
+        ca = (rows[0] if rows else {}).get("certificateauthority")
+    except Exception as exc:  # never fatal: see docstring
+        out.warning(f"Could not read WAN Edge Cloud certificate authority: {exc}")
+        ca = None
+
+    if ca == "vmanage":
+        out.detail("WAN Edge Cloud certificate authority already set to vManage")
+        return
+
+    out.step(f"Setting WAN Edge Cloud certificate authority to vManage (was: {ca})...")
+    try:
+        sdk_call_json(
+            config,
+            "PUT",
+            _VEDGE_CLOUD_ENDPOINT,
+            data={"certificateauthority": "vmanage"},
+        )
+    except Exception as exc:  # never fatal: see docstring
+        out.warning(
+            f"Could not set WAN Edge Cloud certificate authority to vManage: {exc}. "
+            "Edges may end up in certinstallfailed if vManage uses Cisco PKI."
+        )
+
+
 def run_certificate_automation(net_connect, config: settings.ManagerConfig):
     """
     Run the full certificate automation workflow
@@ -147,6 +190,8 @@ def run_certificate_automation(net_connect, config: settings.ManagerConfig):
     except SdkCallError as exc:
         out.error(str(exc))
         return False
+
+    _ensure_vedge_cloud_ca_is_vmanage(config, out)
 
     out.success("Manager configured")
 

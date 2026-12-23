@@ -74,6 +74,15 @@ class CommitRetry:
 
 
 @dataclass(frozen=True)
+class ManagerApi:
+    """Manager REST calls: per-request read timeout and retry on timeouts."""
+
+    read_timeout: int
+    max_attempts: int
+    wait: int
+
+
+@dataclass(frozen=True)
 class ConnectRetry:
     """Netmiko initial-connect retry (time-bounded, lockout-aware)."""
 
@@ -128,6 +137,7 @@ payg_activate: RetrySpec = None  # edge PAYG vedge_cloud activate retry
 edge_transient_retry: RetrySpec = None
 csr_generation: RetrySpec = None  # manager CSR generation API retry
 commit_retry: CommitRetry = None  # netmiko commit retry
+manager_api: ManagerApi = None  # Manager REST read timeout + timeout retry
 connect_retry: ConnectRetry = None  # netmiko initial-connect retry
 waits: Waits = None  # fixed delays + standalone timeouts
 # How many times the multi-edge deploy regenerates a fresh chassis and re-tries
@@ -470,7 +480,7 @@ def load(variables_path=None) -> None:
     global root_ca_install, fabric_gate, bfd_gate, config_ready, controller_reboot
     global csr_file, payg_activate, csr_generation, commit_retry, connect_retry, waits
     global edge_retry_budget, cert_install_hold, serial_push, serialize_activation
-    global edge_transient_retry
+    global edge_transient_retry, manager_api
     global RSA_KEY, ROOT_CERT, SIGNED_CERT, VALIDATOR_IP, CONTROLLER_IP
     global MANAGER_DEVICE, VALIDATOR_DEVICE, CONTROLLER_DEVICE
     global EDGE_GROUP, EDGE_DEVICES
@@ -562,6 +572,13 @@ def load(variables_path=None) -> None:
         max_attempts=int(_timing.get("netmiko_commit_retry_attempts", 2)),
         wait=int(_timing.get("netmiko_commit_retry_wait_seconds", 30)),
         read_timeout=int(_timing.get("netmiko_commit_read_timeout_seconds", 120)),
+    )
+    # The first settings PUT on a freshly configured Manager (organization) took
+    # 16-22s across 29 deploys and hit the SDK's 20s default three times.
+    manager_api = ManagerApi(
+        read_timeout=int(_timing.get("manager_api_read_timeout_seconds", 90)),
+        max_attempts=int(_timing.get("manager_api_timeout_retry_attempts", 3)),
+        wait=int(_timing.get("manager_api_timeout_retry_wait_seconds", 15)),
     )
     connect_retry = ConnectRetry(
         wait=int(_timing.get("netmiko_connect_retry_wait_seconds", 120)),
