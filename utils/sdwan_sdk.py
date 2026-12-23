@@ -8,6 +8,7 @@ from typing import Any
 import requests
 from cisco_sdwan.base.rest_api import Rest, RestAPIException
 
+from utils import sdwan_config as _settings
 from utils.output import Output
 
 out = Output(__name__)
@@ -17,6 +18,13 @@ _cache_lock = Lock()
 
 class SdkCallError(RuntimeError):
     """SDK call failure with user-friendly context."""
+
+
+def _api_settings() -> "_settings.ManagerApi":
+    # Fallback for callers that never ran sdwan_config.load() (e.g. tests).
+    return _settings.manager_api or _settings.ManagerApi(
+        read_timeout=90, max_attempts=3, wait=15
+    )
 
 
 def _cache_key(manager_config) -> str:
@@ -40,6 +48,7 @@ def _create_client_with_retry(manager_config) -> Rest | None:
                 base_url=base_url,
                 username=manager_config.username,
                 password=manager_config.password,
+                timeout=_api_settings().read_timeout,
                 verify=False,
             )
         except (RestAPIException, requests.exceptions.RequestException) as exc:
@@ -121,20 +130,37 @@ def sdk_call_json(
         raise SdkCallError("vManage API not ready.")
 
     parts = _endpoint_parts(endpoint)
-    try:
-        if method == "GET":
-            return client.get(*parts, **(params or {}))
-        if method == "POST":
-            return client.post(data or {}, *parts)
-        if method == "PUT":
-            return client.put(data or {}, *parts)
-        if method == "DELETE":
-            return client.delete(*parts, input_data=data, **(params or {}))
-        raise ValueError(f"Unsupported HTTP method: {method}")
-    except RestAPIException as exc:
-        raise SdkCallError(f"vManage SDK {method} failed: {exc}") from exc
-    except requests.exceptions.RequestException as exc:
-        raise SdkCallError(f"vManage SDK {method} request error: {exc}") from exc
+    api = _api_settings()
+    # Only GET and PUT are retried on a timeout: they are idempotent, so a
+    # request the Manager did process before the client gave up is harmless to
+    # send again. POST/DELETE (CSR generation, PAYG, device actions) are not.
+    attempts = api.max_attempts if method in ("GET", "PUT") else 1
+    for attempt in range(1, attempts + 1):
+        try:
+            if method == "GET":
+                return client.get(*parts, **(params or {}))
+            if method == "POST":
+                return client.post(data or {}, *parts)
+            if method == "PUT":
+                return client.put(data or {}, *parts)
+            if method == "DELETE":
+                return client.delete(*parts, input_data=data, **(params or {}))
+            raise ValueError(f"Unsupported HTTP method: {method}")
+        except RestAPIException as exc:
+            raise SdkCallError(f"vManage SDK {method} failed: {exc}") from exc
+        except requests.exceptions.Timeout as exc:
+            if attempt >= attempts:
+                raise SdkCallError(
+                    f"vManage SDK {method} request error: {exc}"
+                ) from exc
+            out.warning(
+                f"vManage {method} {endpoint} timed out "
+                f"(attempt {attempt}/{attempts}); retrying in {api.wait}s"
+            )
+            time.sleep(api.wait)
+        except requests.exceptions.RequestException as exc:
+            raise SdkCallError(f"vManage SDK {method} request error: {exc}") from exc
+    return None  # unreachable: the loop returns or raises
 
 
 def sdk_call_raw(
